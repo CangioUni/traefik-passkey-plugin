@@ -1,0 +1,25 @@
+displayName: Passkey Authentication
+type: middleware
+
+import: github.com/CangioUni/traefik-passkey-plugin
+
+summary: WebAuthn/FIDO2 passkey authentication middleware for Traefik
+
+testData:
+  users:
+    - id: "user1"
+      name: "john.doe"
+      displayName: "John Doe"
+      credentials:
+        - id: "credential-id-base64"
+          publicKey: "public-key-base64"
+          attestationType: "none"
+          authenticator:
+            aaguid: "00000000-0000-0000-0000-000000000000"
+            signCount: 0
+            cloneWarning: false
+  rpDisplayName: "My Application"
+  rpId: "example.com"
+  rpOrigin: "https://example.com"
+  cookieName: "traefik_passkey_session"
+  sessionTimeout: 60

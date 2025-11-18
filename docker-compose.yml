@@ -1,0 +1,109 @@
+version: '3.8'
+
+services:
+  traefik:
+    image: traefik:v3.0
+    container_name: traefik
+    command:
+      # API and Dashboard
+      - "--api.dashboard=true"
+      
+      # Docker provider
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      
+      # File provider for dynamic configuration
+      - "--providers.file.directory=/config"
+      - "--providers.file.watch=true"
+      
+      # Entry points
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      
+      # HTTPS redirect
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      
+      # Let's Encrypt
+      - "--certificatesresolvers.letsencrypt.acme.email=your-email@example.com"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+      
+      # Passkey Plugin
+      - "--experimental.plugins.passkey.modulename=github.com/yourusername/traefik-passkey-plugin"
+      - "--experimental.plugins.passkey.version=v1.0.0"
+      
+      # Logging
+      - "--log.level=INFO"
+      - "--accesslog=true"
+    
+    ports:
+      - "80:80"
+      - "443:443"
+    
+    volumes:
+      # Docker socket for container discovery
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      
+      # Dynamic configuration
+      - ./config:/config:ro
+      
+      # Let's Encrypt certificates
+      - ./letsencrypt:/letsencrypt
+    
+    networks:
+      - traefik-public
+    
+    restart: unless-stopped
+    
+    labels:
+      # Enable Traefik for the dashboard
+      - "traefik.enable=true"
+      
+      # Dashboard router
+      - "traefik.http.routers.dashboard.rule=Host(`traefik.example.com`)"
+      - "traefik.http.routers.dashboard.service=api@internal"
+      - "traefik.http.routers.dashboard.entrypoints=websecure"
+      - "traefik.http.routers.dashboard.tls=true"
+      - "traefik.http.routers.dashboard.tls.certresolver=letsencrypt"
+      
+      # Protect dashboard with passkey
+      - "traefik.http.routers.dashboard.middlewares=passkey-auth@file"
+
+  # Example protected application
+  whoami:
+    image: traefik/whoami
+    container_name: whoami
+    networks:
+      - traefik-public
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.whoami.rule=Host(`app.example.com`)"
+      - "traefik.http.routers.whoami.entrypoints=websecure"
+      - "traefik.http.routers.whoami.tls=true"
+      - "traefik.http.routers.whoami.tls.certresolver=letsencrypt"
+      
+      # Apply passkey authentication
+      - "traefik.http.routers.whoami.middlewares=passkey-auth@file"
+
+  # Example admin application
+  nginx:
+    image: nginx:alpine
+    container_name: admin-panel
+    networks:
+      - traefik-public
+    volumes:
+      - ./html:/usr/share/nginx/html:ro
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.admin.rule=Host(`admin.example.com`)"
+      - "traefik.http.routers.admin.entrypoints=websecure"
+      - "traefik.http.routers.admin.tls=true"
+      - "traefik.http.routers.admin.tls.certresolver=letsencrypt"
+      
+      # Apply passkey authentication
+      - "traefik.http.routers.admin.middlewares=passkey-auth@file"
+
+networks:
+  traefik-public:
+    external: true
