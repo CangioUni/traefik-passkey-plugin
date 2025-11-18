@@ -1,14 +1,26 @@
 # Traefik Passkey Authentication Plugin
 
-A Traefik middleware plugin that provides WebAuthn/FIDO2 passkey authentication. Users are authenticated using hardware security keys, biometrics, or other FIDO2-compatible authenticators.
+⚠️ **Important Notice**: Due to Traefik plugin limitations that only allow standard library dependencies, this plugin implements a **simplified WebAuthn verification**. While it provides passkey authentication, it's recommended for internal/development use rather than production environments requiring full WebAuthn specification compliance.
+
+For production deployments, consider using external authentication services or a full WebAuthn server with Traefik's ForwardAuth middleware.
+
+A Traefik middleware plugin that provides WebAuthn/FIDO2 passkey authentication with user credentials specified in the plugin configuration.
 
 ## Features
 
-- 🔐 **WebAuthn/FIDO2 Support**: Modern passwordless authentication
-- 👤 **User Configuration**: Define authorized users in plugin configuration
+- 🔐 **Passkey Authentication**: Modern passwordless authentication using WebAuthn
+- 👤 **Configuration-Based Users**: Define authorized users directly in Traefik config
 - 🍪 **Session Management**: Cookie-based sessions with configurable timeout
 - 🎨 **Built-in Login Page**: Clean, responsive authentication UI
 - 🔒 **Secure**: HttpOnly, Secure cookies with SameSite protection
+- 📦 **No External Dependencies**: Uses only Go standard library
+
+## Limitations
+
+- Uses simplified ECDSA P-256 (ES256) signature verification
+- Public key extraction from COSE format is simplified
+- No support for RSA keys or other algorithms currently
+- Intended for internal/development use
 
 ## Configuration
 
@@ -22,7 +34,7 @@ experimental:
   plugins:
     passkey:
       moduleName: github.com/CangioUni/traefik-passkey-plugin
-      version: v1.0.0
+      version: v0.2.0
 ```
 
 ### Middleware Configuration
@@ -41,24 +53,16 @@ http:
               name: "john.doe"
               displayName: "John Doe"
               credentials:
-                - id: "Y3JlZGVudGlhbC1pZA"  # Base64-encoded credential ID
-                  publicKey: "pQECAyYgASFYIPr5..."  # Base64-encoded public key
-                  attestationType: "none"
-                  authenticator:
-                    aaguid: "00000000-0000-0000-0000-000000000000"
-                    signCount: 0
-                    cloneWarning: false
+                - id: "Y3JlZGVudGlhbC1pZA"  # Base64URL-encoded credential ID
+                  publicKey: "pQECAyYgASFYIPr5..."  # Base64URL-encoded attestation object
+                  signCount: 0
             - id: "user-456"
               name: "jane.smith"
               displayName: "Jane Smith"
               credentials:
                 - id: "YW5vdGhlci1jcmVkZW50aWFs"
                   publicKey: "pQECAyYgASFYIC3m..."
-                  attestationType: "none"
-                  authenticator:
-                    aaguid: "00000000-0000-0000-0000-000000000000"
-                    signCount: 0
-                    cloneWarning: false
+                  signCount: 0
           rpDisplayName: "My Application"
           rpId: "example.com"
           rpOrigin: "https://example.com"
@@ -93,6 +97,9 @@ http:
 | `users[].name` | string | ✅ | - | Username for login |
 | `users[].displayName` | string | ✅ | - | User's display name |
 | `users[].credentials` | array | ✅ | - | User's passkey credentials |
+| `users[].credentials[].id` | string | ✅ | - | Base64URL credential ID |
+| `users[].credentials[].publicKey` | string | ✅ | - | Base64URL attestation object |
+| `users[].credentials[].signCount` | int | ✅ | - | Signature counter (start with 0) |
 | `rpDisplayName` | string | ❌ | "Traefik Passkey Auth" | Relying party display name |
 | `rpId` | string | ✅ | - | Relying party ID (domain) |
 | `rpOrigin` | string | ✅ | - | Relying party origin (full URL) |
@@ -102,108 +109,50 @@ http:
 
 ## Obtaining User Credentials
 
-To add users to your configuration, you need their passkey credentials. Here's a simple registration page you can use:
+To add users to your configuration, you need to register their passkeys. Use the provided `register.html` file:
 
-```html
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Register Passkey</title>
-</head>
-<body>
-    <h1>Register Your Passkey</h1>
-    <input type="text" id="username" placeholder="Username">
-    <input type="text" id="displayName" placeholder="Display Name">
-    <button onclick="register()">Register</button>
-    <pre id="output"></pre>
+### Registration Steps
 
-    <script>
-    async function register() {
-        const username = document.getElementById('username').value;
-        const displayName = document.getElementById('displayName').value;
-        
-        const userId = crypto.randomUUID();
-        const challenge = new Uint8Array(32);
-        crypto.getRandomValues(challenge);
+1. **Serve the registration page**:
+   ```bash
+   # For local testing
+   python3 -m http.server 8080
+   # Then open http://localhost:8080/register.html
+   
+   # For production, serve from your actual domain over HTTPS
+   ```
 
-        const publicKeyOptions = {
-            challenge: challenge,
-            rp: {
-                name: "My Application",
-                id: window.location.hostname
-            },
-            user: {
-                id: new TextEncoder().encode(userId),
-                name: username,
-                displayName: displayName
-            },
-            pubKeyCredParams: [
-                { alg: -7, type: "public-key" },  // ES256
-                { alg: -257, type: "public-key" } // RS256
-            ],
-            authenticatorSelection: {
-                authenticatorAttachment: "platform",
-                userVerification: "required",
-                residentKey: "required"
-            },
-            timeout: 60000,
-            attestation: "none"
-        };
+2. **Register a passkey**:
+   - Open the registration page in your browser
+   - Enter username, display name, and RP ID (must match your domain)
+   - Click "Register Passkey"
+   - Follow your device's authentication prompts
+   - Copy the generated JSON configuration
 
-        try {
-            const credential = await navigator.credentials.create({
-                publicKey: publicKeyOptions
-            });
+3. **Add to Traefik configuration**:
+   - Paste the user object into your `users` array
+   - Restart Traefik or reload the configuration
 
-            const credentialId = arrayBufferToBase64(credential.rawId);
-            
-            // Extract public key from attestation object
-            const attestationObject = credential.response.attestationObject;
-            const publicKey = await extractPublicKey(attestationObject);
+### Example Output
 
-            const config = {
-                id: userId,
-                name: username,
-                displayName: displayName,
-                credentials: [{
-                    id: credentialId,
-                    publicKey: publicKey,
-                    attestationType: "none",
-                    authenticator: {
-                        aaguid: "00000000-0000-0000-0000-000000000000",
-                        signCount: 0,
-                        cloneWarning: false
-                    }
-                }]
-            };
-
-            document.getElementById('output').textContent = 
-                JSON.stringify(config, null, 2);
-        } catch (err) {
-            alert('Registration failed: ' + err.message);
-        }
-    }
-
-    async function extractPublicKey(attestationObject) {
-        // This is simplified - in production, properly parse CBOR
-        const attestationBytes = new Uint8Array(attestationObject);
-        // For now, return base64 of the attestation object
-        // You'll need proper CBOR parsing for production
-        return arrayBufferToBase64(attestationBytes);
-    }
-
-    function arrayBufferToBase64(buffer) {
-        const bytes = new Uint8Array(buffer);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) {
-            binary += String.fromCharCode(bytes[i]);
-        }
-        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
-    }
-    </script>
-</body>
-</html>
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "name": "john.doe",
+  "displayName": "John Doe",
+  "credentials": [{
+    "id": "dGVzdC1jcmVkZW50aWFsLWlk",
+    "publicKey": "pQECAyYgASFYIFN...",
+    "signCount": 0
+  }]
+}
 ```
+
+### Important Notes
+
+- **HTTPS Required**: Passkey registration requires HTTPS in production (localhost works for testing)
+- **Domain Matching**: The RP ID used during registration must match the domain where you'll use the passkey
+- **Multiple Devices**: Register each device separately and add all credentials to the same user
 
 ## How It Works
 

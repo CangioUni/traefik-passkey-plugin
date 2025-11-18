@@ -5,45 +5,43 @@ This guide walks you through setting up the Traefik Passkey authentication plugi
 ## Prerequisites
 
 - Traefik v3.0 or later
-- HTTPS/TLS enabled (required for WebAuthn)
+- HTTPS/TLS enabled (required for WebAuthn in production)
 - A device with passkey support (biometrics, security key, etc.)
+- Modern browser with WebAuthn support
+
+## Important Limitations
+
+This plugin uses a simplified WebAuthn implementation due to Traefik's plugin restrictions (standard library only). It's suitable for internal/development use but for production environments requiring full WebAuthn compliance, consider using external authentication services.
 
 ## Step 1: Register Your Passkey
 
-First, you need to register passkeys for your users and obtain their credentials.
+### Using the Registration HTML Page
 
-### Option A: Use the Registration Tool
+1. **Serve the registration page**:
+   ```bash
+   # For local testing
+   cd /path/to/plugin
+   python3 -m http.server 8080
+   ```
 
-1. Navigate to the `register-tool` directory:
-```bash
-cd register-tool
-```
+2. **Open the page**:
+   - Navigate to `http://localhost:8080/register.html`
+   - For production, serve from your actual domain over HTTPS
 
-2. Install dependencies:
-```bash
-go mod download
-```
+3. **Register your passkey**:
+   - Enter your username (e.g., `john.doe`)
+   - Enter your display name (e.g., `John Doe`)
+   - Enter the RP ID - this MUST match your domain:
+     - For local testing: `localhost`
+     - For production: `example.com` (your actual domain)
+   - Click "Register Passkey"
+   - Follow your device's prompts (fingerprint, Face ID, security key, etc.)
 
-3. Run the registration tool:
-```bash
-go run main.go
-```
+4. **Copy the configuration**:
+   - The page will display a JSON object
+   - Copy this entire object - you'll add it to your Traefik config
 
-4. Open `http://localhost:8090` in your browser
-
-5. Fill in the username and display name, then click "Register Passkey"
-
-6. Follow your device's prompts to create a passkey (fingerprint, face ID, security key, etc.)
-
-7. Copy the generated JSON configuration - you'll need this for Step 2
-
-**Important:** For production, modify the registration tool to use your actual domain:
-- Change `RPID` from `localhost` to your domain (e.g., `example.com`)
-- Change `RPOrigins` from `http://localhost:8090` to your HTTPS URL (e.g., `https://example.com`)
-
-### Option B: Manual Registration via Browser
-
-Use the HTML registration page provided in the README to register credentials directly in your browser.
+**Important**: The RP ID used during registration must exactly match the domain where you'll deploy the plugin. If they don't match, authentication will fail.
 
 ## Step 2: Configure the Plugin
 
@@ -98,13 +96,9 @@ http:
               name: "john.doe"
               displayName: "John Doe"
               credentials:
-                - id: "YOUR_CREDENTIAL_ID_BASE64"
-                  publicKey: "YOUR_PUBLIC_KEY_BASE64"
-                  attestationType: "none"
-                  authenticator:
-                    aaguid: "00000000-0000-0000-0000-000000000000"
-                    signCount: 0
-                    cloneWarning: false
+                - id: "YOUR_CREDENTIAL_ID_BASE64URL"
+                  publicKey: "YOUR_ATTESTATION_OBJECT_BASE64URL"
+                  signCount: 0
           
           # IMPORTANT: Change these to match your domain
           rpDisplayName: "My Application"
@@ -192,17 +186,26 @@ users:
   - id: "user-1-id"
     name: "john.doe"
     displayName: "John Doe"
-    credentials: [...]
+    credentials:
+      - id: "credential-1"
+        publicKey: "attestation-1"
+        signCount: 0
   
   - id: "user-2-id"
     name: "jane.smith"
     displayName: "Jane Smith"
-    credentials: [...]
+    credentials:
+      - id: "credential-2"
+        publicKey: "attestation-2"
+        signCount: 0
   
   - id: "user-3-id"
     name: "bob.wilson"
     displayName: "Bob Wilson"
-    credentials: [...]
+    credentials:
+      - id: "credential-3"
+        publicKey: "attestation-3"
+        signCount: 0
 ```
 
 ## Configuration Options Explained
@@ -263,7 +266,7 @@ users:
 
 ## Advanced: Multiple Credentials per User
 
-Users can have multiple passkeys (e.g., phone, security key, laptop):
+Users can have multiple passkeys (e.g., phone, security key, laptop). Register each device separately and add all credentials:
 
 ```yaml
 users:
@@ -273,24 +276,26 @@ users:
     credentials:
       # iPhone Face ID
       - id: "credential-1-id"
-        publicKey: "public-key-1"
-        attestationType: "none"
-        authenticator: {...}
+        publicKey: "attestation-1"
+        signCount: 0
       
       # YubiKey
       - id: "credential-2-id"
-        publicKey: "public-key-2"
-        attestationType: "none"
-        authenticator: {...}
+        publicKey: "attestation-2"
+        signCount: 0
       
       # Laptop fingerprint
       - id: "credential-3-id"
-        publicKey: "public-key-3"
-        attestationType: "none"
-        authenticator: {...}
+        publicKey: "attestation-3"
+        signCount: 0
 ```
 
-Register each device separately using the registration tool, then add all credentials to the user's configuration.
+To add a new device:
+1. Open the registration page from that device
+2. Use the same username and RP ID
+3. Complete registration
+4. Add the new credential object to the user's credentials array
+5. Reload Traefik configuration
 
 ## Next Steps
 

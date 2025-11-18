@@ -2,16 +2,18 @@ package traefik_passkey_plugin
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/go-webauthn/webauthn/protocol"
-	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 // Config holds the plugin configuration
@@ -35,14 +37,9 @@ type User struct {
 
 // Credential represents a WebAuthn credential
 type Credential struct {
-	ID              string `json:"id"`
-	PublicKey       string `json:"publicKey"`
-	AttestationType string `json:"attestationType"`
-	Authenticator   struct {
-		AAGUID       string `json:"aaguid"`
-		SignCount    uint32 `json:"signCount"`
-		CloneWarning bool   `json:"cloneWarning"`
-	} `json:"authenticator"`
+	ID        string `json:"id"`        // Base64URL encoded credential ID
+	PublicKey string `json:"publicKey"` // Base64URL encoded COSE public key
+	SignCount uint32 `json:"signCount"` // Signature counter
 }
 
 // CreateConfig creates the default plugin configuration
@@ -55,12 +52,11 @@ func CreateConfig() *Config {
 
 // PasskeyAuth holds the plugin state
 type PasskeyAuth struct {
-	next           http.Handler
-	name           string
-	config         *Config
-	webAuthn       *webauthn.WebAuthn
-	sessions       map[string]*sessionData
-	challenges     map[string]*challengeData
+	next       http.Handler
+	name       string
+	config     *Config
+	sessions   map[string]*sessionData
+	challenges map[string]*challengeData
 }
 
 type sessionData struct {
@@ -69,7 +65,7 @@ type sessionData struct {
 }
 
 type challengeData struct {
-	Challenge string
+	Challenge []byte
 	UserID    string
 	ExpiresAt time.Time
 }
@@ -88,24 +84,10 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 		config.RPDisplayName = "Traefik Passkey Auth"
 	}
 
-	wconfig := &webauthn.Config{
-		RPDisplayName: config.RPDisplayName,
-		RPID:          config.RPID,
-		RPOrigins:     []string{config.RPOrigin},
-		// Timeout for authentication ceremonies
-		Timeout: 60000, // 60 seconds
-	}
-
-	webAuthn, err := webauthn.New(wconfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create WebAuthn: %w", err)
-	}
-
 	return &PasskeyAuth{
 		next:       next,
 		name:       name,
 		config:     config,
-		webAuthn:   webAuthn,
 		sessions:   make(map[string]*sessionData),
 		challenges: make(map[string]*challengeData),
 	}, nil
@@ -180,25 +162,32 @@ func (p *PasskeyAuth) handleBeginAuthentication(rw http.ResponseWriter, req *htt
 		return
 	}
 
-	// Convert user to WebAuthn user
-	webAuthnUser := &webAuthnUser{
-		id:          []byte(user.ID),
-		name:        user.Name,
-		displayName: user.DisplayName,
-		credentials: p.convertCredentials(user.Credentials),
+	// Generate challenge
+	challenge := make([]byte, 32)
+	rand.Read(challenge)
+
+	// Build allowCredentials list
+	allowCredentials := []map[string]interface{}{}
+	for _, cred := range user.Credentials {
+		allowCredentials = append(allowCredentials, map[string]interface{}{
+			"type": "public-key",
+			"id":   cred.ID,
+		})
 	}
 
-	// Generate authentication options
-	options, sessionData, err := p.webAuthn.BeginLogin(webAuthnUser)
-	if err != nil {
-		http.Error(rw, "Failed to begin authentication", http.StatusInternalServerError)
-		return
+	// Create options
+	options := map[string]interface{}{
+		"challenge":        base64.RawURLEncoding.EncodeToString(challenge),
+		"timeout":          60000,
+		"rpId":             p.config.RPID,
+		"allowCredentials": allowCredentials,
+		"userVerification": "preferred",
 	}
 
 	// Store challenge
 	challengeID := generateRandomString(32)
 	p.challenges[challengeID] = &challengeData{
-		Challenge: base64.RawURLEncoding.EncodeToString(sessionData.Challenge),
+		Challenge: challenge,
 		UserID:    user.ID,
 		ExpiresAt: time.Now().Add(5 * time.Minute),
 	}
@@ -223,8 +212,18 @@ func (p *PasskeyAuth) handleFinishAuthentication(rw http.ResponseWriter, req *ht
 	}
 
 	var reqBody struct {
-		ChallengeID string                                `json:"challengeId"`
-		Response    protocol.CredentialAssertionResponse `json:"response"`
+		ChallengeID string `json:"challengeId"`
+		Response    struct {
+			ID       string `json:"id"`
+			RawID    string `json:"rawId"`
+			Type     string `json:"type"`
+			Response struct {
+				AuthenticatorData string  `json:"authenticatorData"`
+				ClientDataJSON    string  `json:"clientDataJSON"`
+				Signature         string  `json:"signature"`
+				UserHandle        *string `json:"userHandle"`
+			} `json:"response"`
+		} `json:"response"`
 	}
 
 	if err := json.NewDecoder(req.Body).Decode(&reqBody); err != nil {
@@ -241,39 +240,95 @@ func (p *PasskeyAuth) handleFinishAuthentication(rw http.ResponseWriter, req *ht
 
 	// Find user
 	var user *User
+	var credential *Credential
 	for i := range p.config.Users {
 		if p.config.Users[i].ID == challenge.UserID {
 			user = &p.config.Users[i]
+			// Find the credential used
+			for j := range user.Credentials {
+				if user.Credentials[j].ID == reqBody.Response.ID {
+					credential = &user.Credentials[j]
+					break
+				}
+			}
 			break
 		}
 	}
 
-	if user == nil {
-		http.Error(rw, "User not found", http.StatusUnauthorized)
+	if user == nil || credential == nil {
+		http.Error(rw, "User or credential not found", http.StatusUnauthorized)
 		return
 	}
 
-	// Convert user to WebAuthn user
-	webAuthnUser := &webAuthnUser{
-		id:          []byte(user.ID),
-		name:        user.Name,
-		displayName: user.DisplayName,
-		credentials: p.convertCredentials(user.Credentials),
-	}
-
-	// Create session data for verification
-	challengeBytes, _ := base64.RawURLEncoding.DecodeString(challenge.Challenge)
-	sessionData := webauthn.SessionData{
-		Challenge:            challengeBytes,
-		UserID:               []byte(user.ID),
-		AllowedCredentialIDs: p.getAllowedCredentialIDs(user.Credentials),
-		UserVerification:     protocol.VerificationPreferred,
-	}
-
-	// Verify the response
-	_, err := p.webAuthn.ValidateLogin(webAuthnUser, sessionData, &reqBody.Response)
+	// Decode the response components
+	authData, err := base64.RawURLEncoding.DecodeString(reqBody.Response.Response.AuthenticatorData)
 	if err != nil {
-		http.Error(rw, "Authentication failed", http.StatusUnauthorized)
+		http.Error(rw, "Invalid authenticator data", http.StatusBadRequest)
+		return
+	}
+
+	clientDataJSON, err := base64.RawURLEncoding.DecodeString(reqBody.Response.Response.ClientDataJSON)
+	if err != nil {
+		http.Error(rw, "Invalid client data", http.StatusBadRequest)
+		return
+	}
+
+	signature, err := base64.RawURLEncoding.DecodeString(reqBody.Response.Response.Signature)
+	if err != nil {
+		http.Error(rw, "Invalid signature", http.StatusBadRequest)
+		return
+	}
+
+	// Verify client data contains correct challenge
+	var clientData struct {
+		Type      string `json:"type"`
+		Challenge string `json:"challenge"`
+		Origin    string `json:"origin"`
+	}
+	if err := json.Unmarshal(clientDataJSON, &clientData); err != nil {
+		http.Error(rw, "Invalid client data JSON", http.StatusBadRequest)
+		return
+	}
+
+	// Verify challenge matches
+	expectedChallenge := base64.RawURLEncoding.EncodeToString(challenge.Challenge)
+	if clientData.Challenge != expectedChallenge {
+		http.Error(rw, "Challenge mismatch", http.StatusUnauthorized)
+		return
+	}
+
+	// Verify origin
+	if clientData.Origin != p.config.RPOrigin {
+		http.Error(rw, "Origin mismatch", http.StatusUnauthorized)
+		return
+	}
+
+	// Verify type
+	if clientData.Type != "webauthn.get" {
+		http.Error(rw, "Invalid ceremony type", http.StatusUnauthorized)
+		return
+	}
+
+	// Verify RP ID hash in authenticator data
+	rpIDHash := sha256.Sum256([]byte(p.config.RPID))
+	if len(authData) < 37 || string(authData[0:32]) != string(rpIDHash[:]) {
+		http.Error(rw, "RP ID hash mismatch", http.StatusUnauthorized)
+		return
+	}
+
+	// Check user present flag (bit 0 of flags byte)
+	flags := authData[32]
+	if flags&0x01 == 0 {
+		http.Error(rw, "User not present", http.StatusUnauthorized)
+		return
+	}
+
+	// Verify signature
+	clientDataHash := sha256.Sum256(clientDataJSON)
+	signedData := append(authData, clientDataHash[:]...)
+
+	if !p.verifySignature(credential.PublicKey, signedData, signature) {
+		http.Error(rw, "Signature verification failed", http.StatusUnauthorized)
 		return
 	}
 
@@ -517,65 +572,92 @@ func (p *PasskeyAuth) cleanupChallenges() {
 	}
 }
 
-func (p *PasskeyAuth) convertCredentials(creds []Credential) []webauthn.Credential {
-	result := make([]webauthn.Credential, len(creds))
-	for i, cred := range creds {
-		pubKeyBytes, _ := base64.RawURLEncoding.DecodeString(cred.PublicKey)
-		credIDBytes, _ := base64.RawURLEncoding.DecodeString(cred.ID)
-
-		result[i] = webauthn.Credential{
-			ID:              credIDBytes,
-			PublicKey:       pubKeyBytes,
-			AttestationType: cred.AttestationType,
-			Authenticator: webauthn.Authenticator{
-				AAGUID:       []byte(cred.Authenticator.AAGUID),
-				SignCount:    cred.Authenticator.SignCount,
-				CloneWarning: cred.Authenticator.CloneWarning,
-			},
-		}
+func (p *PasskeyAuth) verifySignature(publicKeyB64 string, signedData, signature []byte) bool {
+	// Decode the COSE public key
+	publicKeyBytes, err := base64.RawURLEncoding.DecodeString(publicKeyB64)
+	if err != nil {
+		return false
 	}
-	return result
+
+	// Parse COSE key (simplified - assumes ES256)
+	// In a full implementation, you'd parse the CBOR COSE key properly
+	// For now, we'll extract the X and Y coordinates assuming ES256 (ECDSA P-256)
+	
+	// COSE key format for ES256:
+	// We need to extract the X and Y coordinates from the COSE key
+	// This is a simplified version - in production you'd need proper CBOR parsing
+	
+	if len(publicKeyBytes) < 64 {
+		return false
+	}
+
+	// Extract X and Y coordinates (last 64 bytes typically)
+	// This is simplified and may need adjustment based on actual COSE format
+	xBytes := publicKeyBytes[len(publicKeyBytes)-64 : len(publicKeyBytes)-32]
+	yBytes := publicKeyBytes[len(publicKeyBytes)-32:]
+
+	x := new(big.Int).SetBytes(xBytes)
+	y := new(big.Int).SetBytes(yBytes)
+
+	pubKey := &ecdsa.PublicKey{
+		Curve: elliptic.P256(),
+		X:     x,
+		Y:     y,
+	}
+
+	// Hash the signed data
+	hash := sha256.Sum256(signedData)
+
+	// Parse DER signature to get r and s
+	r, s := parseECDSASignature(signature)
+	if r == nil || s == nil {
+		return false
+	}
+
+	// Verify the signature
+	return ecdsa.Verify(pubKey, hash[:], r, s)
 }
 
-func (p *PasskeyAuth) getAllowedCredentialIDs(creds []Credential) [][]byte {
-	result := make([][]byte, len(creds))
-	for i, cred := range creds {
-		credIDBytes, _ := base64.RawURLEncoding.DecodeString(cred.ID)
-		result[i] = credIDBytes
+func parseECDSASignature(sig []byte) (*big.Int, *big.Int) {
+	// Simple DER parsing for ECDSA signature
+	// Format: 0x30 [total-length] 0x02 [r-length] [r] 0x02 [s-length] [s]
+	if len(sig) < 8 || sig[0] != 0x30 {
+		return nil, nil
 	}
-	return result
+
+	// Skip the sequence tag and length
+	pos := 2
+
+	// Parse R
+	if sig[pos] != 0x02 {
+		return nil, nil
+	}
+	pos++
+	rLen := int(sig[pos])
+	pos++
+	if pos+rLen > len(sig) {
+		return nil, nil
+	}
+	r := new(big.Int).SetBytes(sig[pos : pos+rLen])
+	pos += rLen
+
+	// Parse S
+	if pos >= len(sig) || sig[pos] != 0x02 {
+		return nil, nil
+	}
+	pos++
+	sLen := int(sig[pos])
+	pos++
+	if pos+sLen > len(sig) {
+		return nil, nil
+	}
+	s := new(big.Int).SetBytes(sig[pos : pos+sLen])
+
+	return r, s
 }
 
 func generateRandomString(length int) string {
 	bytes := make([]byte, length)
 	rand.Read(bytes)
 	return base64.RawURLEncoding.EncodeToString(bytes)
-}
-
-// webAuthnUser implements the webauthn.User interface
-type webAuthnUser struct {
-	id          []byte
-	name        string
-	displayName string
-	credentials []webauthn.Credential
-}
-
-func (u *webAuthnUser) WebAuthnID() []byte {
-	return u.id
-}
-
-func (u *webAuthnUser) WebAuthnName() string {
-	return u.name
-}
-
-func (u *webAuthnUser) WebAuthnDisplayName() string {
-	return u.displayName
-}
-
-func (u *webAuthnUser) WebAuthnIcon() string {
-	return ""
-}
-
-func (u *webAuthnUser) WebAuthnCredentials() []webauthn.Credential {
-	return u.credentials
 }

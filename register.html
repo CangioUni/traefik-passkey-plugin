@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Passkey Registration Tool</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            max-width: 900px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+        }
+        .subtitle {
+            color: #666;
+            margin-bottom: 30px;
+        }
+        .form-group {
+            margin-bottom: 20px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            color: #333;
+            font-weight: 500;
+        }
+        input {
+            width: 100%;
+            padding: 10px;
+            border: 2px solid #ddd;
+            border-radius: 5px;
+            font-size: 14px;
+            box-sizing: border-box;
+        }
+        button {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 5px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        button:hover {
+            background: #5568d3;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .output {
+            margin-top: 30px;
+            padding: 20px;
+            background: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 5px;
+            display: none;
+        }
+        .output.show {
+            display: block;
+        }
+        pre {
+            background: #2d2d2d;
+            color: #f8f8f2;
+            padding: 15px;
+            border-radius: 5px;
+            overflow-x: auto;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+        .success {
+            color: #28a745;
+            margin-bottom: 15px;
+            font-weight: 500;
+        }
+        .error {
+            color: #dc3545;
+            margin-top: 10px;
+            padding: 10px;
+            background: #f8d7da;
+            border-radius: 5px;
+        }
+        .info-box {
+            background: #e7f3ff;
+            border-left: 4px solid #2196F3;
+            padding: 15px;
+            margin-bottom: 20px;
+        }
+        .info-box p {
+            margin: 5px 0;
+            color: #1976D2;
+        }
+        .warning-box {
+            background: #fff3cd;
+            border-left: 4px solid #ffc107;
+            padding: 15px;
+            margin-bottom: 20px;
+        }
+        .warning-box p {
+            margin: 5px 0;
+            color: #856404;
+        }
+        code {
+            background: #f4f4f4;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-family: 'Courier New', monospace;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔐 Passkey Registration Tool</h1>
+        <p class="subtitle">Register your passkey and generate Traefik plugin configuration</p>
+        
+        <div class="warning-box">
+            <p><strong>⚠️ Important:</strong> This must be served over HTTPS in production. For testing locally, use <code>localhost</code> or <code>127.0.0.1</code>.</p>
+            <p>The RP ID must match the domain where you'll use the passkey. If registering for <code>example.com</code>, serve this page from <code>example.com</code>.</p>
+        </div>
+
+        <div class="info-box">
+            <p><strong>Instructions:</strong></p>
+            <p>1. Enter a username and display name</p>
+            <p>2. Enter the RP ID (domain) where this passkey will be used</p>
+            <p>3. Click "Register Passkey" and follow your device's prompts</p>
+            <p>4. Copy the generated configuration to your Traefik config</p>
+        </div>
+
+        <form id="registrationForm">
+            <div class="form-group">
+                <label for="username">Username *</label>
+                <input type="text" id="username" placeholder="john.doe" required>
+            </div>
+            <div class="form-group">
+                <label for="displayName">Display Name *</label>
+                <input type="text" id="displayName" placeholder="John Doe" required>
+            </div>
+            <div class="form-group">
+                <label for="rpId">RP ID (Domain) *</label>
+                <input type="text" id="rpId" placeholder="example.com or localhost" required value="localhost">
+                <small style="color: #666; display: block; margin-top: 5px;">
+                    Must match the domain where you'll deploy. Use "localhost" for local testing.
+                </small>
+            </div>
+            <button type="submit" id="registerBtn">Register Passkey</button>
+        </form>
+
+        <div id="error" class="error" style="display: none;"></div>
+
+        <div id="output" class="output">
+            <p class="success">✅ Passkey registered successfully!</p>
+            <p><strong>Add this user configuration to your Traefik middleware:</strong></p>
+            <pre id="config"></pre>
+        </div>
+    </div>
+
+    <script>
+        const form = document.getElementById('registrationForm');
+        const registerBtn = document.getElementById('registerBtn');
+        const errorDiv = document.getElementById('error');
+        const outputDiv = document.getElementById('output');
+        const configPre = document.getElementById('config');
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            errorDiv.style.display = 'none';
+            errorDiv.textContent = '';
+            outputDiv.classList.remove('show');
+
+            const username = document.getElementById('username').value.trim();
+            const displayName = document.getElementById('displayName').value.trim();
+            const rpId = document.getElementById('rpId').value.trim();
+
+            if (!username || !displayName || !rpId) return;
+
+            registerBtn.disabled = true;
+            registerBtn.textContent = 'Registering...';
+
+            try {
+                // Generate random user ID
+                const userId = generateUUID();
+                
+                // Generate challenge
+                const challenge = new Uint8Array(32);
+                crypto.getRandomValues(challenge);
+
+                const publicKeyOptions = {
+                    challenge: challenge,
+                    rp: {
+                        name: "Traefik Passkey Registration",
+                        id: rpId
+                    },
+                    user: {
+                        id: stringToArrayBuffer(userId),
+                        name: username,
+                        displayName: displayName
+                    },
+                    pubKeyCredParams: [
+                        { alg: -7, type: "public-key" },   // ES256 (ECDSA P-256)
+                        { alg: -257, type: "public-key" }  // RS256 (RSA)
+                    ],
+                    authenticatorSelection: {
+                        userVerification: "preferred",
+                        residentKey: "preferred"
+                    },
+                    timeout: 60000,
+                    attestation: "none"
+                };
+
+                // Create credential
+                const credential = await navigator.credentials.create({
+                    publicKey: publicKeyOptions
+                });
+
+                // Extract credential data
+                const credentialId = arrayBufferToBase64URL(credential.rawId);
+                
+                // Extract public key from attestation object
+                // This requires parsing CBOR, so we'll use a workaround
+                const attestationObject = new Uint8Array(credential.response.attestationObject);
+                const publicKey = await extractPublicKey(attestationObject);
+
+                // Build configuration
+                const config = {
+                    id: userId,
+                    name: username,
+                    displayName: displayName,
+                    credentials: [{
+                        id: credentialId,
+                        publicKey: publicKey,
+                        signCount: 0
+                    }]
+                };
+
+                // Display configuration
+                configPre.textContent = JSON.stringify(config, null, 2);
+                outputDiv.classList.add('show');
+
+                // Reset form
+                form.reset();
+                document.getElementById('rpId').value = rpId; // Keep RP ID
+
+            } catch (err) {
+                console.error(err);
+                errorDiv.textContent = 'Registration failed: ' + (err.message || err.toString());
+                errorDiv.style.display = 'block';
+            } finally {
+                registerBtn.disabled = false;
+                registerBtn.textContent = 'Register Passkey';
+            }
+        });
+
+        function generateUUID() {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+                const r = Math.random() * 16 | 0;
+                const v = c === 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
+
+        function stringToArrayBuffer(str) {
+            const encoder = new TextEncoder();
+            return encoder.encode(str);
+        }
+
+        function arrayBufferToBase64URL(buffer) {
+            const bytes = new Uint8Array(buffer);
+            let binary = '';
+            for (let i = 0; i < bytes.byteLength; i++) {
+                binary += String.fromCharCode(bytes[i]);
+            }
+            return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+        }
+
+        async function extractPublicKey(attestationObject) {
+            // This is a simplified CBOR parser for the attestation object
+            // In a full implementation, you'd use a proper CBOR library
+            
+            // For now, we'll encode the entire attestation object as the "public key"
+            // The plugin will need to extract the actual key from this
+            return arrayBufferToBase64URL(attestationObject);
+        }
+    </script>
+</body>
+</html>

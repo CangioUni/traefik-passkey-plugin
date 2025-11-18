@@ -14,12 +14,8 @@ http:
               displayName: "John Doe"
               credentials:
                 - id: "bXktY3JlZGVudGlhbC1pZA"  # This is example base64, replace with real credential ID
-                  publicKey: "pQECAyYgASFYIPs1..."  # Replace with real public key from registration
-                  attestationType: "none"
-                  authenticator:
-                    aaguid: "00000000-0000-0000-0000-000000000000"
-                    signCount: 0
-                    cloneWarning: false
+                  publicKey: "pQECAyYgASFYIPs1..."  # Replace with real attestation object from registration
+                  signCount: 0
             
             # User 2: Jane Smith
             - id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
@@ -27,12 +23,8 @@ http:
               displayName: "Jane Smith"
               credentials:
                 - id: "amFuZS1jcmVkZW50aWFsLWlk"  # Replace with real credential ID
-                  publicKey: "pQECAyYgASFYIM2n..."  # Replace with real public key
-                  attestationType: "none"
-                  authenticator:
-                    aaguid: "00000000-0000-0000-0000-000000000000"
-                    signCount: 0
-                    cloneWarning: false
+                  publicKey: "pQECAyYgASFYIM2n..."  # Replace with real attestation object
+                  signCount: 0
 
           # WebAuthn Relying Party configuration
           rpDisplayName: "My Application"

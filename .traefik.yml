@@ -11,13 +11,9 @@ testData:
       name: "john.doe"
       displayName: "John Doe"
       credentials:
-        - id: "credential-id-base64"
-          publicKey: "public-key-base64"
-          attestationType: "none"
-          authenticator:
-            aaguid: "00000000-0000-0000-0000-000000000000"
-            signCount: 0
-            cloneWarning: false
+        - id: "credential-id-base64url"
+          publicKey: "attestation-object-base64url"
+          signCount: 0
   rpDisplayName: "My Application"
   rpId: "example.com"
   rpOrigin: "https://example.com"
